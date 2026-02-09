@@ -1,0 +1,2001 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sponge Swims! 🐳</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            background: #0a1628;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            overflow: hidden;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+        canvas {
+            border-radius: 12px;
+            box-shadow: 0 0 40px rgba(0, 150, 255, 0.3);
+            cursor: pointer;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="game"></canvas>
+    <script>
+// ============================================================
+// SPONGE SWIMS! - A cute underwater adventure
+// ============================================================
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+// Responsive canvas sizing
+const BASE_WIDTH = 900;
+const BASE_HEIGHT = 600;
+canvas.width = BASE_WIDTH;
+canvas.height = BASE_HEIGHT;
+
+// ============================================================
+// GAME STATE
+// ============================================================
+const GameState = {
+    MENU: 'menu',
+    PLAYING: 'playing',
+    GAME_OVER: 'gameover'
+};
+
+let state = GameState.MENU;
+let score = 0;
+let highScore = parseInt(localStorage.getItem('spongeSwims_highScore') || '0');
+let fishEaten = 0;
+let gameTime = 0;
+let shakeTimer = 0;
+let shakeIntensity = 0;
+let flashTimer = 0;
+let menuBobTime = 0;
+
+// ============================================================
+// COLOR PALETTE (cute and vibrant)
+// ============================================================
+const COLORS = {
+    waterTop: '#1a6fb5',
+    waterMid: '#0e4d7a',
+    waterBottom: '#0a2a4a',
+    coral1: '#ff6b8a',
+    coral2: '#ff8c42',
+    coral3: '#ffd166',
+    coral4: '#06d6a0',
+    coral5: '#118ab2',
+    coral6: '#ef476f',
+    sand: '#f4d35e',
+    sandDark: '#c9a227',
+    bubble: 'rgba(255, 255, 255, 0.5)',
+    whale: '#4dabf7',
+    whaleBelly: '#a8daff',
+    whaleEye: '#1a1a2e',
+    whaleSmile: '#ff6b8a',
+};
+
+// ============================================================
+// UTILITY FUNCTIONS
+// ============================================================
+function lerp(a, b, t) { return a + (b - a) * t; }
+function rand(min, max) { return Math.random() * (max - min) + min; }
+function randInt(min, max) { return Math.floor(rand(min, max + 1)); }
+function dist(x1, y1, x2, y2) { return Math.sqrt((x2-x1)**2 + (y2-y1)**2); }
+function easeOutBack(t) { const c1 = 1.70158; const c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); }
+function easeOutElastic(t) {
+    if (t === 0 || t === 1) return t;
+    return Math.pow(2, -10 * t) * Math.sin((t * 10 - 0.75) * (2 * Math.PI) / 3) + 1;
+}
+
+// ============================================================
+// INPUT HANDLING
+// ============================================================
+const keys = {};
+let startJustPressed = false;
+
+function isArrowKey(code) {
+    return code === 'ArrowUp' || code === 'ArrowDown' || code === 'ArrowLeft' || code === 'ArrowRight';
+}
+
+document.addEventListener('keydown', (e) => {
+    const arrow = isArrowKey(e.code);
+    if (e.code === 'Space' || arrow) {
+        e.preventDefault();
+        if (!keys[e.code]) startJustPressed = true;
+    }
+    keys[e.code] = true;
+});
+document.addEventListener('keyup', (e) => {
+    keys[e.code] = false;
+});
+canvas.addEventListener('click', () => {
+    startJustPressed = true;
+});
+canvas.addEventListener('touchstart', (e) => {
+    e.preventDefault();
+    startJustPressed = true;
+});
+
+// ============================================================
+// CAMERA
+// ============================================================
+const camera = { x: 0, y: 0 };
+
+// ============================================================
+// WHALE (our hero!)
+// ============================================================
+const whale = {
+    x: 150,
+    y: BASE_HEIGHT / 2,
+    vy: 0,
+    vx: 80, // auto-scroll speed
+    baseSize: 24,
+    size: 24,
+    growTarget: 24,
+    rotation: 0,
+    targetRotation: 0,
+    mouthOpen: 0,
+    eyeSquint: 0,
+    blushAlpha: 0,
+    alive: true,
+    deathTimer: 0,
+    eatenByFish: null,
+    tailPhase: 0,
+    jumpStretch: 0,
+    eatAnimTimer: 0
+};
+
+function resetWhale() {
+    whale.x = 150;
+    whale.y = BASE_HEIGHT / 2;
+    whale.vy = 0;
+    whale.vx = 80;
+    whale.baseSize = 24;
+    whale.size = 24;
+    whale.growTarget = 24;
+    whale.rotation = 0;
+    whale.targetRotation = 0;
+    whale.mouthOpen = 0;
+    whale.alive = true;
+    whale.deathTimer = 0;
+    whale.eatenByFish = null;
+    whale.killedByShark = false;
+    whale.tailPhase = 0;
+    whale.jumpStretch = 0;
+    whale.eatAnimTimer = 0;
+    whale.eyeSquint = 0;
+    whale.blushAlpha = 0;
+}
+
+// ============================================================
+// PARTICLES
+// ============================================================
+let particles = [];
+let bubbles = [];
+let heartParticles = [];
+let starParticles = [];
+
+function spawnBubble(x, y, count = 1) {
+    for (let i = 0; i < count; i++) {
+        bubbles.push({
+            x: x + rand(-10, 10),
+            y: y + rand(-5, 5),
+            r: rand(2, 6),
+            vy: rand(-40, -80),
+            vx: rand(-15, 15),
+            alpha: rand(0.3, 0.7),
+            life: rand(0.8, 2.0)
+        });
+    }
+}
+
+function spawnHearts(x, y, count = 3) {
+    for (let i = 0; i < count; i++) {
+        heartParticles.push({
+            x: x + rand(-15, 15),
+            y: y + rand(-15, 15),
+            vy: rand(-60, -100),
+            vx: rand(-20, 20),
+            size: rand(8, 15),
+            alpha: 1,
+            life: rand(0.6, 1.2),
+            rotation: rand(-0.3, 0.3)
+        });
+    }
+}
+
+function spawnStars(x, y, count = 5) {
+    for (let i = 0; i < count; i++) {
+        const angle = (Math.PI * 2 * i) / count + rand(-0.3, 0.3);
+        const speed = rand(80, 180);
+        starParticles.push({
+            x, y,
+            vx: Math.cos(angle) * speed,
+            vy: Math.sin(angle) * speed,
+            size: rand(4, 10),
+            alpha: 1,
+            life: rand(0.5, 1.0),
+            rotation: rand(0, Math.PI * 2),
+            rotSpeed: rand(-5, 5),
+            color: ['#ffd166', '#ff6b8a', '#06d6a0', '#4dabf7', '#ff8c42'][randInt(0, 4)]
+        });
+    }
+}
+
+function spawnEatParticles(x, y, color) {
+    for (let i = 0; i < 8; i++) {
+        const angle = (Math.PI * 2 * i) / 8;
+        const speed = rand(50, 120);
+        particles.push({
+            x, y,
+            vx: Math.cos(angle) * speed,
+            vy: Math.sin(angle) * speed,
+            size: rand(3, 7),
+            alpha: 1,
+            life: rand(0.3, 0.7),
+            color: color
+        });
+    }
+}
+
+// ============================================================
+// FISH
+// ============================================================
+let fish = [];
+const FISH_TYPES = [
+    { name: 'tiny', sizeRange: [10, 16], speed: [30, 60], colors: ['#ff9ff3', '#feca57', '#54a0ff', '#5f27cd'], bodyRatio: 1.8 },
+    { name: 'small', sizeRange: [14, 22], speed: [25, 50], colors: ['#ff6b6b', '#48dbfb', '#ff9f43', '#1dd1a1'], bodyRatio: 2.0 },
+    { name: 'medium', sizeRange: [20, 32], speed: [20, 45], colors: ['#ee5a24', '#6ab04c', '#e056fd', '#22a6b3'], bodyRatio: 2.2 },
+    { name: 'large', sizeRange: [30, 48], speed: [15, 35], colors: ['#eb4d4b', '#7ed6df', '#f0932b', '#6c5ce7'], bodyRatio: 2.4 },
+    { name: 'huge', sizeRange: [45, 70], speed: [10, 25], colors: ['#d63031', '#00b894', '#fdcb6e', '#0984e3'], bodyRatio: 2.6 }
+];
+
+function createFish(worldX, forceType) {
+    // Determine type based on game progress and randomness
+    const progress = Math.min(1, gameTime / 60); // ramps up over 1 minute (was 2)
+    const maxTypeIndex = Math.min(4, Math.floor(1 + progress * 4));
+    // Bias toward larger fish as game progresses
+    const roll = Math.random();
+    const typeIdx = forceType != null ? forceType : (roll < 0.15 ? maxTypeIndex : randInt(0, maxTypeIndex));
+    const type = FISH_TYPES[typeIdx];
+
+    const size = rand(type.sizeRange[0], type.sizeRange[1]);
+    // Scale size up more aggressively as game progresses
+    const scaledSize = size * (1 + progress * 0.6);
+    const speed = rand(type.speed[0], type.speed[1]);
+    const goingLeft = Math.random() > 0.3; // most fish swim left (toward whale)
+
+    const f = {
+        x: worldX + (goingLeft ? rand(BASE_WIDTH + 50, BASE_WIDTH + 200) : rand(-200, -50)),
+        y: rand(40, BASE_HEIGHT - 80),
+        size: scaledSize,
+        speed: goingLeft ? -speed : speed,
+        color: type.colors[randInt(0, type.colors.length - 1)],
+        bodyRatio: type.bodyRatio,
+        tailPhase: rand(0, Math.PI * 2),
+        tailSpeed: rand(5, 10),
+        bobPhase: rand(0, Math.PI * 2),
+        bobAmount: rand(0.5, 2),
+        alive: true,
+        eaten: false,
+        eatenTimer: 0,
+        eyeSize: rand(0.2, 0.35),
+        stripeCount: randInt(0, 3),
+        stripeColor: null,
+        hasSpots: Math.random() > 0.7,
+        finSize: rand(0.3, 0.6)
+    };
+    // Stripe color slightly lighter than body
+    f.stripeColor = f.color + '80';
+    return f;
+}
+
+// ============================================================
+// REEF / CORAL GENERATION
+// ============================================================
+let corals = [];
+let seaweeds = [];
+let backgroundElements = [];
+
+function generateReefSegment(startX, endX) {
+    // Corals on the sea floor
+    for (let x = startX; x < endX; x += rand(40, 90)) {
+        const type = randInt(0, 4);
+        corals.push({
+            x: x + rand(-10, 10),
+            y: BASE_HEIGHT - rand(10, 30),
+            type: type,
+            width: rand(20, 50),
+            height: rand(30, 80),
+            color: [COLORS.coral1, COLORS.coral2, COLORS.coral3, COLORS.coral4, COLORS.coral5, COLORS.coral6][randInt(0, 5)],
+            swayPhase: rand(0, Math.PI * 2),
+            swayAmount: rand(0.02, 0.06)
+        });
+    }
+
+    // Seaweed
+    for (let x = startX; x < endX; x += rand(60, 140)) {
+        seaweeds.push({
+            x: x,
+            y: BASE_HEIGHT - 5,
+            segments: randInt(4, 8),
+            segLength: rand(12, 20),
+            color: `hsl(${randInt(100, 160)}, ${randInt(50, 80)}%, ${randInt(30, 50)}%)`,
+            phase: rand(0, Math.PI * 2),
+            swaySpeed: rand(1.5, 3)
+        });
+    }
+
+    // Background decorations (distant corals, rocks)
+    for (let x = startX; x < endX; x += rand(80, 180)) {
+        backgroundElements.push({
+            x: x,
+            y: BASE_HEIGHT - rand(20, 60),
+            size: rand(15, 40),
+            color: `hsla(${randInt(180, 240)}, 40%, 30%, 0.4)`,
+            type: randInt(0, 2)
+        });
+    }
+}
+
+let lastReefX = 0;
+
+function ensureReef() {
+    const needed = camera.x + BASE_WIDTH + 500;
+    while (lastReefX < needed) {
+        const next = lastReefX + 400;
+        generateReefSegment(lastReefX, next);
+        lastReefX = next;
+    }
+}
+
+// ============================================================
+// BACKGROUND BUBBLES (ambient)
+// ============================================================
+let ambientBubbles = [];
+function ensureAmbientBubbles() {
+    while (ambientBubbles.length < 20) {
+        ambientBubbles.push({
+            x: camera.x + rand(-100, BASE_WIDTH + 100),
+            y: rand(0, BASE_HEIGHT),
+            r: rand(1, 4),
+            speed: rand(10, 30),
+            wobble: rand(0, Math.PI * 2),
+            wobbleSpeed: rand(1, 3),
+            wobbleAmount: rand(5, 15),
+            alpha: rand(0.1, 0.3)
+        });
+    }
+}
+
+// ============================================================
+// LIGHT RAYS
+// ============================================================
+let lightRays = [];
+function ensureLightRays() {
+    while (lightRays.length < 6) {
+        lightRays.push({
+            x: camera.x + rand(-100, BASE_WIDTH + 300),
+            width: rand(40, 120),
+            alpha: rand(0.02, 0.06),
+            speed: rand(5, 15)
+        });
+    }
+}
+
+// ============================================================
+// FISH SPAWNING
+// ============================================================
+let fishSpawnTimer = 0;
+const FISH_SPAWN_INTERVAL = 0.6; // faster spawning
+let bigFishTimer = 0;
+const BIG_FISH_INTERVAL = 3.0; // guaranteed big fish every 3 seconds
+
+function spawnFish() {
+    if (fish.length < 20) {
+        fish.push(createFish(camera.x));
+    }
+}
+
+function spawnBigFish() {
+    // Force spawn a large or huge fish for challenge
+    const progress = Math.min(1, gameTime / 60);
+    const typeIdx = Math.random() < 0.5 ? 3 : 4; // large or huge
+    const f = createFish(camera.x, typeIdx);
+    // Make it a bit bigger than normal for extra danger
+    f.size *= (1.2 + progress * 0.5);
+    // Faster to be harder to dodge
+    f.speed *= 1.3;
+    fish.push(f);
+}
+
+// ============================================================
+// SHARKS (invincible predators!)
+// ============================================================
+let sharks = [];
+let sharkSpawnTimer = 0;
+const SHARK_SPAWN_INTERVAL_BASE = 8.0; // starts every 8 seconds
+
+function createShark(worldX) {
+    const progress = Math.min(1, gameTime / 90);
+    const size = rand(50, 80) * (1 + progress * 0.5);
+    const speed = rand(90, 160) * (1 + progress * 0.3);
+    const s = {
+        x: worldX + rand(BASE_WIDTH + 80, BASE_WIDTH + 300),
+        y: rand(60, BASE_HEIGHT - 100),
+        size: size,
+        speed: -speed,
+        alive: true,
+        tailPhase: rand(0, Math.PI * 2),
+        tailSpeed: rand(6, 10),
+        bobPhase: rand(0, Math.PI * 2),
+        bobAmount: rand(1, 3),
+        jawPhase: rand(0, Math.PI * 2),
+        warningShown: false,
+        // Tracking behavior - sharks slightly home toward whale
+        tracking: Math.random() < 0.4 + progress * 0.3, // more likely to track as game progresses
+        trackingStrength: rand(15, 40)
+    };
+    return s;
+}
+
+function spawnShark() {
+    if (sharks.length < 3) {
+        sharks.push(createShark(camera.x));
+    }
+}
+
+// ============================================================
+// DRAWING FUNCTIONS
+// ============================================================
+
+function drawWater() {
+    const gradient = ctx.createLinearGradient(0, 0, 0, BASE_HEIGHT);
+    gradient.addColorStop(0, COLORS.waterTop);
+    gradient.addColorStop(0.5, COLORS.waterMid);
+    gradient.addColorStop(1, COLORS.waterBottom);
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, BASE_WIDTH, BASE_HEIGHT);
+}
+
+function drawLightRays() {
+    ctx.save();
+    for (const ray of lightRays) {
+        const sx = ray.x - camera.x;
+        const grad = ctx.createLinearGradient(sx, 0, sx, BASE_HEIGHT);
+        grad.addColorStop(0, `rgba(255, 255, 200, ${ray.alpha})`);
+        grad.addColorStop(1, `rgba(255, 255, 200, 0)`);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(sx - ray.width/2, 0);
+        ctx.lineTo(sx + ray.width/2, 0);
+        ctx.lineTo(sx + ray.width * 0.8, BASE_HEIGHT);
+        ctx.lineTo(sx - ray.width * 0.3, BASE_HEIGHT);
+        ctx.closePath();
+        ctx.fill();
+    }
+    ctx.restore();
+}
+
+function drawSandFloor() {
+    ctx.save();
+    const floorY = BASE_HEIGHT - 35;
+
+    // Sand gradient
+    const grad = ctx.createLinearGradient(0, floorY, 0, BASE_HEIGHT);
+    grad.addColorStop(0, COLORS.sand);
+    grad.addColorStop(1, COLORS.sandDark);
+    ctx.fillStyle = grad;
+
+    // Wavy sand floor
+    ctx.beginPath();
+    ctx.moveTo(0, BASE_HEIGHT);
+    for (let x = 0; x <= BASE_WIDTH; x += 5) {
+        const worldX = x + camera.x;
+        const waveY = floorY + Math.sin(worldX * 0.02) * 5 + Math.sin(worldX * 0.05) * 3;
+        ctx.lineTo(x, waveY);
+    }
+    ctx.lineTo(BASE_WIDTH, BASE_HEIGHT);
+    ctx.closePath();
+    ctx.fill();
+
+    // Sand dots for texture
+    ctx.fillStyle = 'rgba(0,0,0,0.05)';
+    for (let i = 0; i < 40; i++) {
+        const sx = ((i * 37 + Math.floor(camera.x * 0.3)) % (BASE_WIDTH + 40)) - 20;
+        const sy = floorY + 5 + (i * 13 % 25);
+        ctx.beginPath();
+        ctx.arc(sx, sy, 1 + (i % 3), 0, Math.PI * 2);
+        ctx.fill();
+    }
+    ctx.restore();
+}
+
+function drawBackgroundElements(t) {
+    ctx.save();
+    for (const el of backgroundElements) {
+        const sx = el.x - camera.x * 0.6; // parallax
+        if (sx < -60 || sx > BASE_WIDTH + 60) continue;
+
+        ctx.fillStyle = el.color;
+        ctx.beginPath();
+        if (el.type === 0) {
+            // rounded mound
+            ctx.ellipse(sx, el.y + 10, el.size, el.size * 0.6, 0, Math.PI, 0);
+        } else if (el.type === 1) {
+            // tall rock
+            ctx.moveTo(sx - el.size * 0.4, el.y + 10);
+            ctx.quadraticCurveTo(sx - el.size * 0.3, el.y - el.size, sx, el.y - el.size * 1.2);
+            ctx.quadraticCurveTo(sx + el.size * 0.3, el.y - el.size, sx + el.size * 0.4, el.y + 10);
+        } else {
+            // cluster
+            ctx.arc(sx, el.y, el.size * 0.5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(sx - el.size * 0.4, el.y + 5, el.size * 0.35, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(sx + el.size * 0.35, el.y + 3, el.size * 0.4, 0, Math.PI * 2);
+        }
+        ctx.fill();
+    }
+    ctx.restore();
+}
+
+function drawCoral(coral, t) {
+    const sx = coral.x - camera.x;
+    if (sx < -80 || sx > BASE_WIDTH + 80) return;
+
+    const sway = Math.sin(t * 1.5 + coral.swayPhase) * coral.swayAmount;
+
+    ctx.save();
+    ctx.translate(sx, coral.y);
+    ctx.rotate(sway);
+
+    const w = coral.width;
+    const h = coral.height;
+
+    if (coral.type === 0) {
+        // Branching coral
+        ctx.fillStyle = coral.color;
+        for (let i = 0; i < 3; i++) {
+            const angle = -Math.PI/2 + (i - 1) * 0.4;
+            const len = h * (0.7 + i * 0.15);
+            ctx.save();
+            ctx.rotate(angle + Math.PI/2);
+            ctx.beginPath();
+            ctx.moveTo(-w * 0.1, 0);
+            ctx.quadraticCurveTo(-w * 0.15, -len * 0.5, -w * 0.08, -len);
+            ctx.quadraticCurveTo(0, -len - 5, w * 0.08, -len);
+            ctx.quadraticCurveTo(w * 0.15, -len * 0.5, w * 0.1, 0);
+            ctx.fill();
+            // Dots on tips
+            ctx.fillStyle = 'rgba(255,255,255,0.4)';
+            ctx.beginPath();
+            ctx.arc(0, -len, w * 0.08, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = coral.color;
+            ctx.restore();
+        }
+    } else if (coral.type === 1) {
+        // Brain coral (round bumpy)
+        ctx.fillStyle = coral.color;
+        ctx.beginPath();
+        ctx.arc(0, -w * 0.4, w * 0.5, 0, Math.PI * 2);
+        ctx.fill();
+        // Bumpy texture
+        ctx.fillStyle = 'rgba(0,0,0,0.1)';
+        for (let i = 0; i < 5; i++) {
+            const a = (i / 5) * Math.PI * 2;
+            ctx.beginPath();
+            ctx.arc(Math.cos(a) * w * 0.25, -w * 0.4 + Math.sin(a) * w * 0.25, w * 0.12, 0, Math.PI * 2);
+            ctx.fill();
+        }
+    } else if (coral.type === 2) {
+        // Tube coral
+        ctx.fillStyle = coral.color;
+        for (let i = 0; i < 4; i++) {
+            const tx = (i - 1.5) * w * 0.25;
+            const th = h * (0.5 + Math.sin(i * 2.1) * 0.3);
+            ctx.beginPath();
+            ctx.moveTo(tx - 4, 0);
+            ctx.lineTo(tx - 5, -th);
+            ctx.arc(tx, -th, 5, Math.PI, 0);
+            ctx.lineTo(tx + 4, 0);
+            ctx.fill();
+            // Inner circle on top
+            ctx.fillStyle = 'rgba(0,0,0,0.2)';
+            ctx.beginPath();
+            ctx.arc(tx, -th, 3, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = coral.color;
+        }
+    } else if (coral.type === 3) {
+        // Fan coral
+        ctx.fillStyle = coral.color;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.quadraticCurveTo(-w * 0.6, -h * 0.5, -w * 0.3, -h);
+        ctx.quadraticCurveTo(0, -h * 1.1, w * 0.3, -h);
+        ctx.quadraticCurveTo(w * 0.6, -h * 0.5, 0, 0);
+        ctx.fill();
+        // Vein lines
+        ctx.strokeStyle = 'rgba(255,255,255,0.2)';
+        ctx.lineWidth = 1;
+        for (let i = 0; i < 5; i++) {
+            const a = -0.4 + (i / 4) * 0.8;
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.quadraticCurveTo(a * w, -h * 0.5, a * w * 0.8, -h * 0.9);
+            ctx.stroke();
+        }
+    } else {
+        // Mushroom coral
+        ctx.fillStyle = coral.color;
+        // Stem
+        ctx.fillRect(-3, -h * 0.4, 6, h * 0.4);
+        // Cap
+        ctx.beginPath();
+        ctx.ellipse(0, -h * 0.4, w * 0.4, h * 0.25, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // Spots
+        ctx.fillStyle = 'rgba(255,255,255,0.3)';
+        ctx.beginPath();
+        ctx.arc(-5, -h * 0.45, 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(6, -h * 0.38, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+    }
+
+    ctx.restore();
+}
+
+function drawSeaweed(sw, t) {
+    const sx = sw.x - camera.x;
+    if (sx < -30 || sx > BASE_WIDTH + 30) return;
+
+    ctx.save();
+    ctx.strokeStyle = sw.color;
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    ctx.beginPath();
+    let px = sx;
+    let py = sw.y;
+    ctx.moveTo(px, py);
+
+    for (let i = 0; i < sw.segments; i++) {
+        const sway = Math.sin(t * sw.swaySpeed + sw.phase + i * 0.5) * (8 + i * 2);
+        px += sway * 0.5;
+        py -= sw.segLength;
+        ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+
+    // Little leaf/bulb at top
+    ctx.fillStyle = sw.color;
+    ctx.beginPath();
+    ctx.ellipse(px, py - 3, 5, 7, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+}
+
+function drawFish(f, t) {
+    const sx = f.x - camera.x;
+    const sy = f.y + Math.sin(t * 3 + f.bobPhase) * f.bobAmount;
+
+    if (sx < -100 || sx > BASE_WIDTH + 100) return;
+
+    const s = f.size;
+    const dir = f.speed < 0 ? 1 : -1; // facing direction
+    const bodyW = s * f.bodyRatio;
+    const bodyH = s;
+
+    // Tail wag
+    const tailWag = Math.sin(t * f.tailSpeed + f.tailPhase) * 0.3;
+
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.scale(dir, 1);
+
+    // If being eaten, shrink
+    if (f.eaten) {
+        const shrink = 1 - f.eatenTimer * 3;
+        if (shrink <= 0) { ctx.restore(); return; }
+        ctx.scale(shrink, shrink);
+    }
+
+    // Tail
+    ctx.save();
+    ctx.translate(-bodyW * 0.4, 0);
+    ctx.rotate(tailWag);
+    ctx.fillStyle = f.color;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(-s * 0.6, -s * 0.4);
+    ctx.quadraticCurveTo(-s * 0.4, 0, -s * 0.6, s * 0.4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // Body
+    ctx.fillStyle = f.color;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, bodyW * 0.5, bodyH * 0.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Belly (lighter)
+    ctx.fillStyle = 'rgba(255,255,255,0.25)';
+    ctx.beginPath();
+    ctx.ellipse(bodyW * 0.05, bodyH * 0.1, bodyW * 0.35, bodyH * 0.3, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Stripes
+    if (f.stripeCount > 0) {
+        ctx.fillStyle = 'rgba(255,255,255,0.15)';
+        for (let i = 0; i < f.stripeCount; i++) {
+            const stripeX = -bodyW * 0.15 + i * bodyW * 0.2;
+            ctx.fillRect(stripeX, -bodyH * 0.4, bodyW * 0.06, bodyH * 0.8);
+        }
+    }
+
+    // Spots
+    if (f.hasSpots) {
+        ctx.fillStyle = 'rgba(255,255,255,0.2)';
+        ctx.beginPath();
+        ctx.arc(bodyW * 0.1, -bodyH * 0.1, s * 0.08, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(-bodyW * 0.05, bodyH * 0.05, s * 0.06, 0, Math.PI * 2);
+        ctx.fill();
+    }
+
+    // Dorsal fin
+    ctx.fillStyle = f.color;
+    ctx.beginPath();
+    ctx.moveTo(bodyW * 0.05, -bodyH * 0.45);
+    ctx.quadraticCurveTo(0, -bodyH * 0.45 - s * f.finSize, -bodyW * 0.15, -bodyH * 0.35);
+    ctx.closePath();
+    ctx.fill();
+
+    // Pectoral fin
+    ctx.fillStyle = f.color;
+    ctx.beginPath();
+    ctx.moveTo(bodyW * 0.05, bodyH * 0.15);
+    ctx.quadraticCurveTo(bodyW * 0.15, bodyH * 0.5, -bodyW * 0.05, bodyH * 0.4);
+    ctx.closePath();
+    ctx.fill();
+
+    // Eye
+    const eyeX = bodyW * 0.25;
+    const eyeY = -bodyH * 0.1;
+    const eyeR = s * f.eyeSize;
+    // White
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(eyeX, eyeY, eyeR, 0, Math.PI * 2);
+    ctx.fill();
+    // Pupil
+    ctx.fillStyle = '#1a1a2e';
+    ctx.beginPath();
+    ctx.arc(eyeX + eyeR * 0.2, eyeY, eyeR * 0.55, 0, Math.PI * 2);
+    ctx.fill();
+    // Shine
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(eyeX + eyeR * 0.4, eyeY - eyeR * 0.3, eyeR * 0.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Cute smile
+    ctx.strokeStyle = '#1a1a2e';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(bodyW * 0.3, bodyH * 0.05, s * 0.12, 0.1, Math.PI * 0.8);
+    ctx.stroke();
+
+    // Size indicator - subtle glow for dangerous fish
+    if (f.size > whale.size) {
+        ctx.shadowColor = 'rgba(255, 100, 100, 0.3)';
+        ctx.shadowBlur = 15;
+    }
+
+    ctx.restore();
+}
+
+function drawShark(s, t) {
+    const sx = s.x - camera.x;
+    const sy = s.y + Math.sin(t * 2.5 + s.bobPhase) * s.bobAmount;
+
+    if (sx < -200 || sx > BASE_WIDTH + 200) return;
+
+    const sz = s.size;
+    const dir = -1;
+    const bodyW = sz * 2.8;
+    const bodyH = sz * 1.2;
+
+    // Tail wag
+    const tailWag = Math.sin(t * s.tailSpeed + s.tailPhase) * 0.25;
+    // Jaw movement
+    const jawOpen = 0.03 + Math.abs(Math.sin(t * 2 + s.jawPhase)) * 0.06;
+
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.scale(dir, 1);
+
+    // Danger aura / red glow
+    const glowPulse = 0.15 + Math.sin(t * 4) * 0.08;
+    ctx.shadowColor = `rgba(255, 50, 50, ${glowPulse})`;
+    ctx.shadowBlur = 25;
+
+    // Tail (powerful caudal fin)
+    ctx.save();
+    ctx.translate(-bodyW * 0.45, 0);
+    ctx.rotate(tailWag);
+    ctx.fillStyle = '#5a6e82';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(-sz * 0.7, -sz * 0.7);
+    ctx.quadraticCurveTo(-sz * 0.3, -sz * 0.2, -sz * 0.1, 0);
+    ctx.quadraticCurveTo(-sz * 0.3, sz * 0.2, -sz * 0.7, sz * 0.5);
+    ctx.lineTo(0, 0);
+    ctx.fill();
+    ctx.restore();
+
+    // Body - sleek shark shape
+    const sharkGrad = ctx.createLinearGradient(0, -bodyH * 0.5, 0, bodyH * 0.5);
+    sharkGrad.addColorStop(0, '#6b7d8e');
+    sharkGrad.addColorStop(0.4, '#5a6e82');
+    sharkGrad.addColorStop(0.5, '#8fa4b5');
+    sharkGrad.addColorStop(1, '#e8edf0');
+    ctx.fillStyle = sharkGrad;
+    ctx.shadowBlur = 0;
+
+    // Main body ellipse (slightly pointed at snout)
+    ctx.beginPath();
+    ctx.moveTo(bodyW * 0.55, 0);
+    ctx.quadraticCurveTo(bodyW * 0.5, -bodyH * 0.35, bodyW * 0.2, -bodyH * 0.48);
+    ctx.quadraticCurveTo(-bodyW * 0.1, -bodyH * 0.5, -bodyW * 0.4, -bodyH * 0.2);
+    ctx.quadraticCurveTo(-bodyW * 0.5, 0, -bodyW * 0.4, bodyH * 0.2);
+    ctx.quadraticCurveTo(-bodyW * 0.1, bodyH * 0.45, bodyW * 0.2, bodyH * 0.35);
+    ctx.quadraticCurveTo(bodyW * 0.45, bodyH * 0.15, bodyW * 0.55, 0);
+    ctx.fill();
+
+    // White belly
+    ctx.fillStyle = 'rgba(240, 245, 250, 0.6)';
+    ctx.beginPath();
+    ctx.ellipse(bodyW * 0.05, bodyH * 0.15, bodyW * 0.35, bodyH * 0.22, 0.03, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Dorsal fin (iconic!)
+    ctx.fillStyle = '#4a5d6e';
+    ctx.beginPath();
+    ctx.moveTo(bodyW * 0.0, -bodyH * 0.45);
+    ctx.quadraticCurveTo(bodyW * 0.05, -bodyH * 0.45 - sz * 0.7, -bodyW * 0.05, -bodyH * 0.45 - sz * 0.8);
+    ctx.quadraticCurveTo(-bodyW * 0.15, -bodyH * 0.5, -bodyW * 0.2, -bodyH * 0.38);
+    ctx.closePath();
+    ctx.fill();
+
+    // Pectoral fins (side fins)
+    ctx.fillStyle = '#5a6e82';
+    ctx.beginPath();
+    ctx.moveTo(bodyW * 0.1, bodyH * 0.25);
+    ctx.quadraticCurveTo(bodyW * 0.25, bodyH * 0.7, -bodyW * 0.05, bodyH * 0.55);
+    ctx.closePath();
+    ctx.fill();
+
+    // Second dorsal (smaller)
+    ctx.fillStyle = '#4a5d6e';
+    ctx.beginPath();
+    ctx.moveTo(-bodyW * 0.25, -bodyH * 0.3);
+    ctx.quadraticCurveTo(-bodyW * 0.22, -bodyH * 0.3 - sz * 0.25, -bodyW * 0.32, -bodyH * 0.28);
+    ctx.closePath();
+    ctx.fill();
+
+    // Gill slits
+    ctx.strokeStyle = 'rgba(60, 75, 90, 0.4)';
+    ctx.lineWidth = 1.5;
+    for (let i = 0; i < 3; i++) {
+        const gx = bodyW * 0.15 - i * sz * 0.12;
+        ctx.beginPath();
+        ctx.moveTo(gx, -bodyH * 0.1);
+        ctx.lineTo(gx - 2, bodyH * 0.12);
+        ctx.stroke();
+    }
+
+    // Mouth with teeth!
+    ctx.save();
+    ctx.translate(bodyW * 0.4, bodyH * 0.08);
+    ctx.rotate(jawOpen);
+
+    // Upper jaw line
+    ctx.strokeStyle = '#3a4d5e';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(sz * 0.2, -bodyH * 0.05);
+    ctx.quadraticCurveTo(sz * 0.05, bodyH * 0.02, -sz * 0.15, 0);
+    ctx.stroke();
+
+    // Teeth (cute but scary)
+    ctx.fillStyle = '#fff';
+    for (let i = 0; i < 5; i++) {
+        const tx = sz * 0.18 - i * sz * 0.08;
+        const ty = bodyH * 0.0;
+        ctx.beginPath();
+        ctx.moveTo(tx - 2, ty - 1);
+        ctx.lineTo(tx, ty + sz * 0.06);
+        ctx.lineTo(tx + 2, ty - 1);
+        ctx.fill();
+    }
+    // Bottom teeth
+    for (let i = 0; i < 4; i++) {
+        const tx = sz * 0.14 - i * sz * 0.08;
+        const ty = bodyH * 0.04;
+        ctx.beginPath();
+        ctx.moveTo(tx - 1.5, ty + 1);
+        ctx.lineTo(tx, ty - sz * 0.04);
+        ctx.lineTo(tx + 1.5, ty + 1);
+        ctx.fill();
+    }
+    ctx.restore();
+
+    // Eye - menacing but still cute
+    const eyeX = bodyW * 0.3;
+    const eyeY = -bodyH * 0.12;
+    const eyeR = sz * 0.14;
+
+    // Eye white
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.ellipse(eyeX, eyeY, eyeR, eyeR * 0.85, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Pupil - vertical slit like a real shark
+    ctx.fillStyle = '#1a1a2e';
+    ctx.beginPath();
+    ctx.ellipse(eyeX + eyeR * 0.1, eyeY, eyeR * 0.25, eyeR * 0.7, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Angry eyebrow
+    ctx.strokeStyle = '#3a4d5e';
+    ctx.lineWidth = 2.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(eyeX - eyeR * 0.8, eyeY - eyeR * 0.9);
+    ctx.lineTo(eyeX + eyeR * 0.6, eyeY - eyeR * 0.5);
+    ctx.stroke();
+
+    // Eye shine (even sharks need sparkle)
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.beginPath();
+    ctx.arc(eyeX + eyeR * 0.3, eyeY - eyeR * 0.2, eyeR * 0.15, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Snout scar (cute detail)
+    ctx.strokeStyle = 'rgba(80, 95, 110, 0.4)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(bodyW * 0.42, -bodyH * 0.15);
+    ctx.lineTo(bodyW * 0.46, -bodyH * 0.08);
+    ctx.stroke();
+
+    ctx.restore();
+}
+
+function drawSharkWarning(s, t) {
+    const sx = s.x - camera.x;
+    const sy = s.y - s.size - 20;
+
+    if (sx < -100 || sx > BASE_WIDTH + 100) return;
+
+    // Skull / danger icon above shark
+    ctx.save();
+    const pulse = 0.7 + Math.sin(t * 6) * 0.3;
+    ctx.globalAlpha = pulse;
+    ctx.fillStyle = '#ff4444';
+    ctx.font = 'bold 18px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('\u2620', sx, sy); // skull and crossbones
+    ctx.restore();
+
+    // Warning triangle when shark is offscreen but close
+    if (sx < 30 || sx > BASE_WIDTH - 30) {
+        ctx.save();
+        const edgeX = sx < 30 ? 25 : BASE_WIDTH - 25;
+        const arrowAlpha = 0.6 + Math.sin(t * 8) * 0.3;
+        ctx.globalAlpha = arrowAlpha;
+        ctx.fillStyle = '#ff4444';
+        ctx.font = 'bold 24px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(sx < 30 ? '\u25C0' : '\u25B6', edgeX, s.y);
+        // "SHARK!" label
+        ctx.fillStyle = '#ff6b6b';
+        ctx.font = 'bold 11px sans-serif';
+        ctx.fillText('SHARK!', edgeX, s.y - 16);
+        ctx.restore();
+    }
+}
+
+function drawWhale(t) {
+    if (!whale.alive && whale.eatenByFish) return; // fully eaten
+
+    const sx = whale.x - camera.x;
+    const sy = whale.y;
+    const s = whale.size;
+
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate(whale.rotation);
+
+    // Jump stretch
+    const stretchX = 1 + whale.jumpStretch * 0.15;
+    const stretchY = 1 - whale.jumpStretch * 0.1;
+    ctx.scale(stretchX, stretchY);
+
+    // Death animation - shrink when eaten
+    if (!whale.alive) {
+        const shrink = Math.max(0, 1 - whale.deathTimer * 0.8);
+        ctx.scale(shrink, shrink);
+        ctx.globalAlpha = shrink;
+    }
+
+    const bodyW = s * 2.2;
+    const bodyH = s * 1.4;
+
+    // Shadow underneath
+    ctx.fillStyle = 'rgba(0,0,0,0.1)';
+    ctx.beginPath();
+    ctx.ellipse(0, bodyH * 0.6, bodyW * 0.4, bodyH * 0.15, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Tail
+    const tailWag = Math.sin(t * 6 + whale.tailPhase) * 0.2;
+    ctx.save();
+    ctx.translate(-bodyW * 0.45, 0);
+    ctx.rotate(tailWag);
+    ctx.fillStyle = COLORS.whale;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(-s * 0.5, -s * 0.8, -s * 1.0, -s * 0.6);
+    ctx.quadraticCurveTo(-s * 0.6, 0, -s * 1.0, s * 0.6);
+    ctx.quadraticCurveTo(-s * 0.5, s * 0.8, 0, 0);
+    ctx.fill();
+    ctx.restore();
+
+    // Body
+    ctx.fillStyle = COLORS.whale;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, bodyW * 0.5, bodyH * 0.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Belly
+    ctx.fillStyle = COLORS.whaleBelly;
+    ctx.beginPath();
+    ctx.ellipse(bodyW * 0.05, bodyH * 0.12, bodyW * 0.35, bodyH * 0.32, 0.05, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Dorsal fin (small, cute)
+    ctx.fillStyle = COLORS.whale;
+    ctx.beginPath();
+    ctx.moveTo(-bodyW * 0.05, -bodyH * 0.48);
+    ctx.quadraticCurveTo(-bodyW * 0.02, -bodyH * 0.48 - s * 0.4, -bodyW * 0.18, -bodyH * 0.38);
+    ctx.closePath();
+    ctx.fill();
+
+    // Pectoral fins
+    ctx.fillStyle = COLORS.whale;
+    ctx.beginPath();
+    ctx.moveTo(bodyW * 0.05, bodyH * 0.2);
+    ctx.quadraticCurveTo(bodyW * 0.2, bodyH * 0.55, -bodyW * 0.05, bodyH * 0.45);
+    ctx.closePath();
+    ctx.fill();
+
+    // Eye
+    const eyeX = bodyW * 0.22;
+    const eyeY = -bodyH * 0.12;
+    const eyeR = s * 0.28;
+
+    // Eye white
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.ellipse(eyeX, eyeY, eyeR, eyeR * (1 - whale.eyeSquint * 0.5), 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Pupil
+    ctx.fillStyle = COLORS.whaleEye;
+    const pupilR = eyeR * 0.5;
+    ctx.beginPath();
+    ctx.arc(eyeX + eyeR * 0.15, eyeY, pupilR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Eye shine
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(eyeX + eyeR * 0.3, eyeY - eyeR * 0.25, eyeR * 0.18, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(eyeX + eyeR * 0.05, eyeY - eyeR * 0.1, eyeR * 0.08, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Blush
+    if (whale.blushAlpha > 0) {
+        ctx.fillStyle = `rgba(255, 150, 180, ${whale.blushAlpha * 0.5})`;
+        ctx.beginPath();
+        ctx.ellipse(bodyW * 0.3, bodyH * 0.08, s * 0.18, s * 0.1, 0, 0, Math.PI * 2);
+        ctx.fill();
+    }
+
+    // Mouth / Smile
+    const mouthX = bodyW * 0.35;
+    const mouthY = bodyH * 0.08;
+
+    if (whale.mouthOpen > 0.1) {
+        // Open mouth (eating!)
+        ctx.fillStyle = '#ff8fab';
+        ctx.beginPath();
+        ctx.ellipse(mouthX, mouthY, s * 0.15 * whale.mouthOpen, s * 0.12 * whale.mouthOpen, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ff6b8a';
+        ctx.beginPath();
+        ctx.ellipse(mouthX, mouthY, s * 0.1 * whale.mouthOpen, s * 0.08 * whale.mouthOpen, 0, 0, Math.PI * 2);
+        ctx.fill();
+    } else {
+        // Cute smile
+        ctx.strokeStyle = COLORS.whaleSmile;
+        ctx.lineWidth = 2;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(mouthX - s * 0.05, mouthY, s * 0.15, 0.2, Math.PI * 0.8);
+        ctx.stroke();
+    }
+
+    // Spout/blowhole hint
+    ctx.fillStyle = 'rgba(160, 220, 255, 0.3)';
+    ctx.beginPath();
+    ctx.ellipse(-bodyW * 0.1, -bodyH * 0.48, s * 0.08, s * 0.04, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+}
+
+function drawBubbles(t) {
+    // Ambient bubbles
+    for (const b of ambientBubbles) {
+        const sx = b.x - camera.x;
+        const wobble = Math.sin(t * b.wobbleSpeed + b.wobble) * b.wobbleAmount;
+
+        ctx.save();
+        ctx.globalAlpha = b.alpha;
+        ctx.fillStyle = COLORS.bubble;
+        ctx.beginPath();
+        ctx.arc(sx + wobble, b.y, b.r, 0, Math.PI * 2);
+        ctx.fill();
+        // Shine
+        ctx.fillStyle = 'rgba(255,255,255,0.6)';
+        ctx.beginPath();
+        ctx.arc(sx + wobble - b.r * 0.3, b.y - b.r * 0.3, b.r * 0.25, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+    }
+
+    // Particle bubbles
+    for (const b of bubbles) {
+        ctx.save();
+        ctx.globalAlpha = b.alpha;
+        ctx.fillStyle = COLORS.bubble;
+        ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+        ctx.lineWidth = 0.5;
+        ctx.beginPath();
+        ctx.arc(b.x - camera.x, b.y, b.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+    }
+}
+
+function drawParticles() {
+    for (const p of particles) {
+        ctx.save();
+        ctx.globalAlpha = p.alpha;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x - camera.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+    }
+}
+
+function drawHearts() {
+    for (const h of heartParticles) {
+        ctx.save();
+        ctx.globalAlpha = h.alpha;
+        ctx.translate(h.x - camera.x, h.y);
+        ctx.rotate(h.rotation);
+        ctx.fillStyle = '#ff6b8a';
+
+        const s = h.size;
+        ctx.beginPath();
+        ctx.moveTo(0, -s * 0.3);
+        ctx.bezierCurveTo(-s * 0.5, -s * 0.8, -s, -s * 0.2, 0, s * 0.4);
+        ctx.bezierCurveTo(s, -s * 0.2, s * 0.5, -s * 0.8, 0, -s * 0.3);
+        ctx.fill();
+        ctx.restore();
+    }
+}
+
+function drawStars() {
+    for (const s of starParticles) {
+        ctx.save();
+        ctx.globalAlpha = s.alpha;
+        ctx.translate(s.x - camera.x, s.y);
+        ctx.rotate(s.rotation);
+        ctx.fillStyle = s.color;
+
+        // 4-pointed star
+        const sz = s.size;
+        ctx.beginPath();
+        for (let i = 0; i < 8; i++) {
+            const a = (i / 8) * Math.PI * 2;
+            const r = i % 2 === 0 ? sz : sz * 0.4;
+            ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+    }
+}
+
+function drawScore() {
+    ctx.save();
+
+    // Score
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.font = 'bold 28px "Segoe UI", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(`Score: ${score}`, 22, 42);
+    ctx.fillStyle = '#fff';
+    ctx.fillText(`Score: ${score}`, 20, 40);
+
+    // Fish eaten
+    ctx.font = '18px "Segoe UI", sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.fillText(`Fish eaten: ${fishEaten}`, 20, 65);
+
+    // Whale size indicator
+    const sizePercent = Math.round((whale.size / whale.baseSize) * 100);
+    ctx.fillText(`Size: ${sizePercent}%`, 20, 88);
+
+    // Size comparison bar
+    const barX = 130;
+    const barY = 78;
+    const barW = 80;
+    const barH = 8;
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.fillRect(barX, barY, barW, barH);
+    const fill = Math.min(1, (whale.size - whale.baseSize) / (whale.baseSize * 2));
+    const grad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+    grad.addColorStop(0, '#4dabf7');
+    grad.addColorStop(1, '#ff6b8a');
+    ctx.fillStyle = grad;
+    ctx.fillRect(barX, barY, barW * fill, barH);
+
+    ctx.restore();
+}
+
+function drawSizeIndicator(f) {
+    const sx = f.x - camera.x;
+    const sy = f.y - f.size - 12;
+
+    if (sx < -50 || sx > BASE_WIDTH + 50) return;
+
+    if (f.size > whale.size) {
+        // Danger indicator
+        ctx.save();
+        ctx.globalAlpha = 0.6 + Math.sin(gameTime * 8) * 0.2;
+        ctx.fillStyle = '#ff6b6b';
+        ctx.font = 'bold 14px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('!', sx, sy);
+        ctx.restore();
+    } else if (f.size > whale.size * 0.7) {
+        // Caution - close to whale size
+        ctx.save();
+        ctx.globalAlpha = 0.4;
+        ctx.fillStyle = '#ffd166';
+        ctx.font = '12px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('~', sx, sy);
+        ctx.restore();
+    }
+}
+
+// ============================================================
+// MENU SCREEN
+// ============================================================
+function drawMenu(t) {
+    drawWater();
+    drawLightRays();
+    drawSandFloor();
+    drawBackgroundElements(t);
+
+    for (const c of corals) drawCoral(c, t);
+    for (const s of seaweeds) drawSeaweed(s, t);
+
+    drawBubbles(t);
+
+    // Title
+    const titleY = 140 + Math.sin(t * 2) * 10;
+
+    ctx.save();
+    ctx.textAlign = 'center';
+
+    // Title shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.font = 'bold 64px "Segoe UI", sans-serif';
+    ctx.fillText('Sponge Swims!', BASE_WIDTH/2 + 3, titleY + 3);
+
+    // Title gradient
+    const titleGrad = ctx.createLinearGradient(BASE_WIDTH/2 - 200, titleY - 40, BASE_WIDTH/2 + 200, titleY);
+    titleGrad.addColorStop(0, '#4dabf7');
+    titleGrad.addColorStop(0.5, '#a8daff');
+    titleGrad.addColorStop(1, '#4dabf7');
+    ctx.fillStyle = titleGrad;
+    ctx.font = 'bold 64px "Segoe UI", sans-serif';
+    ctx.fillText('Sponge Swims!', BASE_WIDTH/2, titleY);
+
+    // Subtitle
+    ctx.fillStyle = '#ffd166';
+    ctx.font = '20px "Segoe UI", sans-serif';
+    ctx.fillText('A cute underwater adventure', BASE_WIDTH/2, titleY + 35);
+
+    // Draw a preview whale
+    ctx.save();
+    const previewX = BASE_WIDTH / 2;
+    const previewY = titleY + 120 + Math.sin(t * 1.5) * 15;
+    ctx.translate(previewX, previewY);
+
+    const ps = 35; // preview size
+    const bodyW = ps * 2.2;
+    const bodyH = ps * 1.4;
+    const tailWag = Math.sin(t * 4) * 0.15;
+
+    // Tail
+    ctx.save();
+    ctx.translate(-bodyW * 0.45, 0);
+    ctx.rotate(tailWag);
+    ctx.fillStyle = COLORS.whale;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(-ps * 0.5, -ps * 0.8, -ps * 1.0, -ps * 0.6);
+    ctx.quadraticCurveTo(-ps * 0.6, 0, -ps * 1.0, ps * 0.6);
+    ctx.quadraticCurveTo(-ps * 0.5, ps * 0.8, 0, 0);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.fillStyle = COLORS.whale;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, bodyW * 0.5, bodyH * 0.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = COLORS.whaleBelly;
+    ctx.beginPath();
+    ctx.ellipse(bodyW * 0.05, bodyH * 0.12, bodyW * 0.35, bodyH * 0.32, 0.05, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Dorsal fin
+    ctx.fillStyle = COLORS.whale;
+    ctx.beginPath();
+    ctx.moveTo(-bodyW * 0.05, -bodyH * 0.48);
+    ctx.quadraticCurveTo(-bodyW * 0.02, -bodyH * 0.48 - ps * 0.4, -bodyW * 0.18, -bodyH * 0.38);
+    ctx.closePath();
+    ctx.fill();
+
+    // Eye
+    const eyeX = bodyW * 0.22;
+    const eyeY = -bodyH * 0.12;
+    const eyeR = ps * 0.28;
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(eyeX, eyeY, eyeR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = COLORS.whaleEye;
+    ctx.beginPath();
+    ctx.arc(eyeX + eyeR * 0.15, eyeY, eyeR * 0.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(eyeX + eyeR * 0.3, eyeY - eyeR * 0.25, eyeR * 0.18, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Smile
+    ctx.strokeStyle = COLORS.whaleSmile;
+    ctx.lineWidth = 2.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(bodyW * 0.3, bodyH * 0.08, ps * 0.15, 0.2, Math.PI * 0.8);
+    ctx.stroke();
+
+    ctx.restore();
+
+    // Instructions
+    const instrY = titleY + 210;
+
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    ctx.font = '22px "Segoe UI", sans-serif';
+    const blink = Math.sin(t * 3) > 0;
+    ctx.fillText(blink ? 'Press any arrow key or tap to start!' : 'Press any arrow key or tap to start!', BASE_WIDTH/2, instrY);
+    ctx.globalAlpha = 0.5 + Math.sin(t * 3) * 0.3;
+    ctx.fillText('Press any arrow key or tap to start!', BASE_WIDTH/2, instrY);
+    ctx.globalAlpha = 1;
+
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    ctx.font = '15px "Segoe UI", sans-serif';
+    ctx.fillText('Arrow keys = swim   |   Eat smaller fish to grow!', BASE_WIDTH/2, instrY + 35);
+    ctx.fillStyle = 'rgba(255,100,100,0.7)';
+    ctx.fillText('Avoid bigger fish and scary sharks!', BASE_WIDTH/2, instrY + 55);
+
+    if (highScore > 0) {
+        ctx.fillStyle = '#ffd166';
+        ctx.font = 'bold 18px "Segoe UI", sans-serif';
+        ctx.fillText(`High Score: ${highScore}`, BASE_WIDTH/2, instrY + 90);
+    }
+
+    ctx.restore();
+}
+
+// ============================================================
+// GAME OVER SCREEN
+// ============================================================
+function drawGameOver(t) {
+    // Darken
+    ctx.fillStyle = `rgba(10, 22, 40, ${Math.min(0.6, whale.deathTimer * 0.4)})`;
+    ctx.fillRect(0, 0, BASE_WIDTH, BASE_HEIGHT);
+
+    if (whale.deathTimer < 1.5) return;
+
+    const appear = Math.min(1, (whale.deathTimer - 1.5) * 2);
+
+    ctx.save();
+    ctx.globalAlpha = appear;
+    ctx.textAlign = 'center';
+
+    // Game over text
+    const goY = BASE_HEIGHT * 0.3;
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.font = 'bold 52px "Segoe UI", sans-serif';
+    ctx.fillText('Oh no!', BASE_WIDTH/2 + 2, goY + 2);
+    ctx.fillStyle = '#ff8fab';
+    ctx.fillText('Oh no!', BASE_WIDTH/2, goY);
+
+    // Cute message
+    ctx.fillStyle = 'rgba(255,255,255,0.8)';
+    ctx.font = '20px "Segoe UI", sans-serif';
+    let messages;
+    if (whale.killedByShark) {
+        messages = [
+            'A scary shark got our little friend!',
+            'Sharks are NOT for eating!',
+            'That shark was too fast and too chompy!',
+            'Even the bravest whale fears sharks!'
+        ];
+    } else {
+        messages = [
+            'A bigger fish got our little friend!',
+            'Our whale friend became a snack!',
+            'The reef claims another brave explorer!',
+            'A chonky fish was too chonky!'
+        ];
+    }
+    const msg = messages[Math.floor(score * 7) % messages.length];
+    ctx.fillText(msg, BASE_WIDTH/2, goY + 45);
+
+    // Stats
+    const statsY = goY + 100;
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 28px "Segoe UI", sans-serif';
+    ctx.fillText(`Score: ${score}`, BASE_WIDTH/2, statsY);
+
+    ctx.font = '18px "Segoe UI", sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.fillText(`Fish eaten: ${fishEaten}`, BASE_WIDTH/2, statsY + 35);
+
+    const grewBy = Math.round(((whale.growTarget / whale.baseSize) - 1) * 100);
+    ctx.fillText(`Grew by: ${grewBy}%`, BASE_WIDTH/2, statsY + 60);
+
+    if (score >= highScore && score > 0) {
+        ctx.fillStyle = '#ffd166';
+        ctx.font = 'bold 22px "Segoe UI", sans-serif';
+        ctx.fillText('New High Score!', BASE_WIDTH/2, statsY + 95);
+    } else if (highScore > 0) {
+        ctx.fillStyle = 'rgba(255,255,255,0.5)';
+        ctx.font = '16px "Segoe UI", sans-serif';
+        ctx.fillText(`High Score: ${highScore}`, BASE_WIDTH/2, statsY + 95);
+    }
+
+    // Restart prompt
+    if (whale.deathTimer > 2.5) {
+        const blink = Math.sin(t * 3) > -0.3;
+        ctx.globalAlpha = appear * (blink ? 0.9 : 0.5);
+        ctx.fillStyle = '#fff';
+        ctx.font = '20px "Segoe UI", sans-serif';
+        ctx.fillText('Press any arrow key or tap to try again!', BASE_WIDTH/2, statsY + 140);
+    }
+
+    ctx.restore();
+}
+
+// ============================================================
+// WATER SURFACE EFFECT (top of screen)
+// ============================================================
+function drawWaterSurface(t) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(100, 200, 255, 0.08)';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    for (let x = 0; x <= BASE_WIDTH; x += 10) {
+        const y = 8 + Math.sin((x + camera.x) * 0.02 + t * 2) * 4 + Math.sin((x + camera.x) * 0.04 + t * 1.5) * 2;
+        ctx.lineTo(x, y);
+    }
+    ctx.lineTo(BASE_WIDTH, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+}
+
+// ============================================================
+// UPDATE FUNCTIONS
+// ============================================================
+
+function updateWhale(dt) {
+    if (!whale.alive) {
+        whale.deathTimer += dt;
+        return;
+    }
+
+    // Direct control with arrow keys
+    const controlSpeed = 220;
+    const inputX = (keys['ArrowRight'] ? 1 : 0) - (keys['ArrowLeft'] ? 1 : 0);
+    const inputY = (keys['ArrowDown'] ? 1 : 0) - (keys['ArrowUp'] ? 1 : 0);
+
+    // Auto move right, with player steering
+    const baseSpeed = 80 + gameTime * 0.5;
+    const targetVx = baseSpeed + inputX * controlSpeed;
+    const targetVy = inputY * controlSpeed;
+
+    whale.vx = lerp(whale.vx, targetVx, dt * 6);
+    whale.vy = lerp(whale.vy, targetVy, dt * 8);
+
+    whale.x += whale.vx * dt;
+    whale.y += whale.vy * dt;
+
+    // Clamp to screen bounds (vertical)
+    if (whale.y < whale.size) {
+        whale.y = whale.size;
+        whale.vy = 0;
+    }
+    if (whale.y > BASE_HEIGHT - 45 - whale.size) {
+        whale.y = BASE_HEIGHT - 45 - whale.size;
+        whale.vy = 0;
+    }
+
+    // Grow toward target
+    whale.size = lerp(whale.size, whale.growTarget, dt * 3);
+
+    // Rotation based on velocity
+    whale.targetRotation = whale.vy * 0.002;
+    whale.targetRotation = Math.max(-0.4, Math.min(0.4, whale.targetRotation));
+    whale.rotation = lerp(whale.rotation, whale.targetRotation, dt * 5);
+
+    // Jump stretch decay
+    whale.jumpStretch = lerp(whale.jumpStretch, 0, dt * 8);
+
+    // Eat animation decay
+    whale.eatAnimTimer = Math.max(0, whale.eatAnimTimer - dt);
+    whale.mouthOpen = whale.eatAnimTimer > 0 ? easeOutElastic(whale.eatAnimTimer * 3) : 0;
+
+    // Eye squint and blush when eating
+    whale.eyeSquint = lerp(whale.eyeSquint, whale.eatAnimTimer > 0 ? 0.5 : 0, dt * 8);
+    whale.blushAlpha = lerp(whale.blushAlpha, whale.eatAnimTimer > 0 ? 1 : 0, dt * 5);
+
+    // Tail animation
+    whale.tailPhase += dt * 3;
+
+    // Bubble trail
+    if (Math.random() < dt * 3) {
+        spawnBubble(whale.x - whale.size * 1.5, whale.y, 1);
+    }
+}
+
+function updateCamera(dt) {
+    // Camera follows whale
+    const targetX = whale.x - BASE_WIDTH * 0.3;
+    camera.x = lerp(camera.x, targetX, dt * 3);
+}
+
+function updateFish(dt) {
+    fishSpawnTimer += dt;
+    if (fishSpawnTimer >= FISH_SPAWN_INTERVAL) {
+        fishSpawnTimer -= FISH_SPAWN_INTERVAL;
+        spawnFish();
+    }
+
+    // Spawn guaranteed big fish periodically
+    bigFishTimer += dt;
+    if (bigFishTimer >= BIG_FISH_INTERVAL) {
+        bigFishTimer -= BIG_FISH_INTERVAL;
+        spawnBigFish();
+    }
+
+    // Spawn sharks
+    const sharkInterval = Math.max(3.5, SHARK_SPAWN_INTERVAL_BASE - gameTime * 0.05);
+    sharkSpawnTimer += dt;
+    if (sharkSpawnTimer >= sharkInterval && gameTime > 5) { // first shark after 5 seconds
+        sharkSpawnTimer -= sharkInterval;
+        spawnShark();
+    }
+
+    for (const f of fish) {
+        if (!f.alive) continue;
+
+        if (f.eaten) {
+            f.eatenTimer += dt;
+            if (f.eatenTimer > 0.4) f.alive = false;
+            continue;
+        }
+
+        f.x += f.speed * dt;
+        f.tailPhase += dt * f.tailSpeed;
+
+        // Remove if too far off screen
+        if (f.x < camera.x - 300 || f.x > camera.x + BASE_WIDTH + 400) {
+            f.alive = false;
+        }
+    }
+
+    // Update sharks
+    for (const s of sharks) {
+        if (!s.alive) continue;
+
+        s.x += s.speed * dt;
+        s.tailPhase += dt * s.tailSpeed;
+
+        // Tracking behavior - slightly home toward whale
+        if (s.tracking && whale.alive) {
+            const dy = whale.y - s.y;
+            s.y += dy * s.trackingStrength * dt * 0.02;
+        }
+
+        // Remove if too far off screen
+        if (s.x < camera.x - 500 || s.x > camera.x + BASE_WIDTH + 600) {
+            s.alive = false;
+        }
+    }
+
+    // Collision detection with whale
+    if (whale.alive) {
+        // Fish collisions
+        for (const f of fish) {
+            if (!f.alive || f.eaten) continue;
+
+            const d = dist(whale.x, whale.y, f.x, f.y);
+            const collisionDist = whale.size + f.size * 0.8;
+
+            if (d < collisionDist) {
+                if (f.size <= whale.size * 1.1) {
+                    // Eat the fish!
+                    f.eaten = true;
+                    f.eatenTimer = 0;
+
+                    // Score based on fish size
+                    const sizeRatio = f.size / whale.size;
+                    const points = Math.max(1, Math.round(sizeRatio * 10));
+                    score += points;
+                    fishEaten++;
+
+                    // Grow the whale
+                    whale.growTarget += f.size * 0.04;
+
+                    // Effects!
+                    whale.eatAnimTimer = 0.4;
+                    spawnEatParticles(f.x, f.y, f.color);
+                    spawnHearts(whale.x + whale.size, whale.y - whale.size, 2);
+                    spawnStars(f.x, f.y, 4);
+                    spawnBubble(f.x, f.y, 3);
+
+                    // Screen shake
+                    shakeTimer = 0.15;
+                    shakeIntensity = 3;
+
+                } else {
+                    // Whale gets eaten by big fish!
+                    whale.alive = false;
+                    whale.eatenByFish = f;
+                    whale.killedByShark = false;
+
+                    // Update high score
+                    if (score > highScore) {
+                        highScore = score;
+                        localStorage.setItem('spongeSwims_highScore', highScore.toString());
+                    }
+
+                    // Death effects
+                    spawnStars(whale.x, whale.y, 10);
+                    spawnBubble(whale.x, whale.y, 10);
+
+                    // Big shake
+                    shakeTimer = 0.5;
+                    shakeIntensity = 8;
+                    flashTimer = 0.2;
+                }
+            }
+        }
+
+        // Shark collisions - always fatal, cannot be eaten!
+        for (const s of sharks) {
+            if (!s.alive) continue;
+
+            const d = dist(whale.x, whale.y, s.x, s.y);
+            const collisionDist = whale.size + s.size * 0.7;
+
+            if (d < collisionDist) {
+                whale.alive = false;
+                whale.eatenByFish = s;
+                whale.killedByShark = true;
+
+                // Update high score
+                if (score > highScore) {
+                    highScore = score;
+                    localStorage.setItem('spongeSwims_highScore', highScore.toString());
+                }
+
+                // Extra dramatic death effects for shark
+                spawnStars(whale.x, whale.y, 15);
+                spawnBubble(whale.x, whale.y, 15);
+
+                // Huge shake
+                shakeTimer = 0.7;
+                shakeIntensity = 12;
+                flashTimer = 0.3;
+            }
+        }
+    }
+
+    // Clean up
+    fish = fish.filter(f => f.alive);
+    sharks = sharks.filter(s => s.alive);
+}
+
+function updateParticles(dt) {
+    // Bubbles
+    for (const b of bubbles) {
+        b.x += b.vx * dt;
+        b.y += b.vy * dt;
+        b.life -= dt;
+        b.alpha = Math.max(0, b.life * 0.5);
+        b.r *= (1 - dt * 0.5);
+    }
+    bubbles = bubbles.filter(b => b.life > 0);
+
+    // Particles
+    for (const p of particles) {
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.life -= dt;
+        p.alpha = Math.max(0, p.life);
+        p.vx *= (1 - dt * 3);
+        p.vy *= (1 - dt * 3);
+    }
+    particles = particles.filter(p => p.life > 0);
+
+    // Hearts
+    for (const h of heartParticles) {
+        h.x += h.vx * dt;
+        h.y += h.vy * dt;
+        h.life -= dt;
+        h.alpha = Math.max(0, h.life);
+        h.vy -= 20 * dt; // float up faster
+    }
+    heartParticles = heartParticles.filter(h => h.life > 0);
+
+    // Stars
+    for (const s of starParticles) {
+        s.x += s.vx * dt;
+        s.y += s.vy * dt;
+        s.rotation += s.rotSpeed * dt;
+        s.life -= dt;
+        s.alpha = Math.max(0, s.life);
+        s.vx *= (1 - dt * 2);
+        s.vy *= (1 - dt * 2);
+    }
+    starParticles = starParticles.filter(s => s.life > 0);
+
+    // Ambient bubbles
+    for (const b of ambientBubbles) {
+        b.y -= b.speed * dt;
+        if (b.y < -10) {
+            b.y = BASE_HEIGHT + 10;
+            b.x = camera.x + rand(-100, BASE_WIDTH + 100);
+        }
+    }
+
+    // Light rays
+    for (const r of lightRays) {
+        r.x += r.speed * dt;
+        if (r.x < camera.x - 200) {
+            r.x = camera.x + BASE_WIDTH + rand(0, 200);
+        }
+    }
+}
+
+function updateScreenEffects(dt) {
+    shakeTimer = Math.max(0, shakeTimer - dt);
+    flashTimer = Math.max(0, flashTimer - dt);
+}
+
+// ============================================================
+// MAIN GAME LOOP
+// ============================================================
+let lastTime = 0;
+
+function gameLoop(timestamp) {
+    const dt = Math.min(0.05, (timestamp - lastTime) / 1000);
+    lastTime = timestamp;
+
+    // Screen shake
+    ctx.save();
+    if (shakeTimer > 0) {
+        const shake = shakeIntensity * (shakeTimer / 0.5);
+        ctx.translate(rand(-shake, shake), rand(-shake, shake));
+    }
+
+    switch (state) {
+        case GameState.MENU:
+            menuBobTime += dt;
+            ensureReef();
+            ensureAmbientBubbles();
+            ensureLightRays();
+            updateParticles(dt);
+            drawMenu(menuBobTime);
+
+            if (startJustPressed) {
+                startGame();
+            }
+            break;
+
+        case GameState.PLAYING:
+            gameTime += dt;
+
+            ensureReef();
+            ensureAmbientBubbles();
+            ensureLightRays();
+
+            updateWhale(dt);
+            updateCamera(dt);
+            updateFish(dt);
+            updateParticles(dt);
+            updateScreenEffects(dt);
+
+            // Draw everything
+            drawWater();
+            drawLightRays();
+            drawBackgroundElements(gameTime);
+            drawSandFloor();
+            for (const c of corals) drawCoral(c, gameTime);
+            for (const s of seaweeds) drawSeaweed(s, gameTime);
+            drawBubbles(gameTime);
+
+            // Draw fish behind whale if smaller, in front if bigger
+            const smallFish = fish.filter(f => f.size <= whale.size);
+            const bigFish = fish.filter(f => f.size > whale.size);
+
+            for (const f of smallFish) {
+                drawFish(f, gameTime);
+                drawSizeIndicator(f);
+            }
+
+            drawWhale(gameTime);
+
+            for (const f of bigFish) {
+                drawFish(f, gameTime);
+                drawSizeIndicator(f);
+            }
+
+            // Draw sharks (always in front - they're the apex predators!)
+            for (const s of sharks) {
+                drawShark(s, gameTime);
+                drawSharkWarning(s, gameTime);
+            }
+
+            drawParticles();
+            drawHearts();
+            drawStars();
+            drawWaterSurface(gameTime);
+            drawScore();
+
+            // Flash effect
+            if (flashTimer > 0) {
+                ctx.fillStyle = `rgba(255, 255, 255, ${flashTimer * 2})`;
+                ctx.fillRect(0, 0, BASE_WIDTH, BASE_HEIGHT);
+            }
+
+            // Check for game over transition
+            if (!whale.alive) {
+                drawGameOver(gameTime);
+                if (whale.deathTimer > 2.5 && startJustPressed) {
+                    startGame();
+                }
+            }
+            break;
+    }
+
+    ctx.restore();
+    startJustPressed = false;
+
+    requestAnimationFrame(gameLoop);
+}
+
+function startGame() {
+    state = GameState.PLAYING;
+    score = 0;
+    fishEaten = 0;
+    gameTime = 0;
+
+    resetWhale();
+
+    camera.x = 0;
+    fish = [];
+    sharks = [];
+    particles = [];
+    bubbles = [];
+    heartParticles = [];
+    starParticles = [];
+    corals = [];
+    seaweeds = [];
+    backgroundElements = [];
+    lastReefX = 0;
+    fishSpawnTimer = 0;
+    bigFishTimer = 0;
+    sharkSpawnTimer = 0;
+    shakeTimer = 0;
+    flashTimer = 0;
+
+    ensureReef();
+    ensureAmbientBubbles();
+
+    // Spawn some initial fish
+    for (let i = 0; i < 6; i++) {
+        const f = createFish(camera.x);
+        f.x = camera.x + rand(200, BASE_WIDTH);
+        f.size = rand(8, 18); // start with mostly small fish
+        fish.push(f);
+    }
+}
+
+// ============================================================
+// INITIALIZATION
+// ============================================================
+function init() {
+    // Generate initial reef for menu
+    ensureReef();
+    ensureAmbientBubbles();
+    ensureLightRays();
+
+    lastTime = performance.now();
+    requestAnimationFrame(gameLoop);
+}
+
+init();
+    </script>
+</body>
+</html>
